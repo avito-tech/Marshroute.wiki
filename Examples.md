@@ -14,28 +14,29 @@ Secondly, `ApplicationPresenter` is a starting point for changing application's 
 
 For example, lets pretend we have a `ChannelDeepLinkHandler` which gets invoked in response to a `com.myapp://channels?channelId=1234` `DeepLink`. This `DeepLink` leads to a chat with some another user (we call them `channel`s). So the purpose of that `DeepLink` handler is to show `Channel` module. This `DeepLink` handler is simple, because it does not have to load or fetch any data before proceeding, because it can get all required info right from the `DeepLink`. There may be more complicated situations, where the `DeepLink` handler will send some requests to the server to update the data in the cloud. We will consider tho most simple case.
 
-As mentioned earlier, all `DeepLink` handlers ask `ApplicationPresenter` to change application's navigation state., So `ChannelDeepLinkHandler` gets `ApplicationPresenter` injected. However, `DeepLink` handlers should not know about the modules as types. That is because `DeepLink` handlers are services and services can know only about other services. By contrast, modules can know about other modules and about services as well.
+As mentioned earlier, all `DeepLink` handlers ask `ApplicationPresenter` to change application's navigation state. However, `ApplicationPresenter` gets injected to the `ChannelDeepLinkHandler` not directly, but being hidden behind a protocol: `ApplicationModule`. You can go even further and compose an `ApplicationModule` protocol from simplier ones, each one specific for a `DeepLink` handler (e.g.: `ChannelDeepLinkHandlerHelper`). This is a prefered way, because all `DeepLinkHandler` is likely to know about is a function like `func showChannel(channelId: String)`
 
-That is why we close the `ApplicationPresenter` type via a protocol type called `ChannelDeepLinkHandlerHelper`. In our case there will be only one method in that protocol: `func showChannel(channelId: String)`. The `ApplicationPresenter` will conform to that protocol and that is where the magic will take place.
+Anyway, `ApplicationPresenter` will implement `func showChannel(channelId: String)` and that is where the magic may take place.
 
 `ApplicationPresenter` may decide to switch tab before proceeding. There are some edge cases in programmatic tab changing.
 
-1. Let's pretend your current tab's module hides the tab bar (usually on push) and the target module does not hide it. If we change the tab to show `Channel` module, the user will get frustrated after changing the tab back, because the tab bar will suddenly get hidden.
-1. Your current tab may have one or more modally presented modules. They are definitely likely to be dismissed prior to changing tabs, because `UIKit` will just not work fine unless you do that.
+1. Let's pretend your current tab's module hides the tab bar (usually on push) in contrast to a module at the target tab. If we change the tab to show a `Channel` module, the user will get frustrated after changing the tab back, because the tab bar will suddenly get hidden.
+1. Your current tab may have one or more modally presented modules. They are definitely likely to be dismissed prior to changing tabs, because `UIKit` may just not work fine unless you do that.
 
-Moreover, your currently displayed module may already be an instance of `Channel` module. It is a common practice to dismiss old `Channel` with a new one. So we come up with a requirement of tracking modules depending on their relation to `DeepLink`s and their features of hiding the tab bar.
+Moreover, your currently displayed module may already be an instance of `Channel` module. It is a common practice to dismiss old `Channel` with respect to a new one. Such module replacement may also fall under a requirement to be non-animated.
 
-That is how the `showChannel` implementation may look like this:
+So we come up with a tough task. One possible solution is to start tracking modules depending on their relation to `DeepLink`s and their features of hiding the tab bar.
 
+That is how the `showChannel` implementation may look like:
 ```
 func showChannel(channelId: String) {
     router.popToTabBarAtTab(currentTab) // (1)
         
-    view?.setSelectedTab(.Channels) // (2)
+    view?.setSelectedTab(.channels) // (2)
         
     router.dismissDeepLinkDrivenModule(
-        name: .Channel,
-        atTab: .Channels
+        name: .channel,
+        atTab: .channels
     ) // (3)
         
     router.showChannel(channelId) // (4)
@@ -44,24 +45,32 @@ func showChannel(channelId: String) {
 
 Here is the detailed explanation of the steps
 
-1. Dismiss all modally presented modules. Pop to a last module having the tab bar always displayed
-1. Change the selected index of your `UITabBarController`
+1. Dismiss all modally presented modules. Pop to a closest module that displays the tab bar
+1. Change the tab: i.e. a selected index of your `UITabBarController`
 1. Dismiss currently displayed instance of `Channel` module if exists
 1. Finally, show the `Channel` module
 
-Here the `ApplicationPresenter` does not know about the `Channel` module as a type and refers to it via an enumeration (we call it `DeepLinkDrivenModuleName`). This enumeration contains names of modules that either show tab bar or may be opened via `DeepLink`. So `ApplicationPresenter` takes control over navigation state, but in a declarative fashion.
+Here the `ApplicationPresenter` does not know about the `Channel` module as a type and refers to it via an enumeration (we call it `DeepLinkDrivenModuleName`). This enumeration contains names of modules that either show tab bar or may be opened via a `DeepLink`. So `ApplicationPresenter` takes control over the navigation state, but in a declarative fashion.
 
 The `ApplicationRouter` also forwards control to an injected service. You can find a simplified example of that service in the demo project (see [ModuleRegisteringServiceImpl](https://github.com/avito-tech/Marshroute/blob/e63b128fdd09b1ccaf0ed7863fa782e673cae339/Example/NavigationDemo/Common/Services/ModuleRegisteringService/ModuleRegisteringServiceImpl.swift)). In Avito we have a slightly more complicated version of this service to satisfy `DeepLink`-driven behaviors. 
 
-In general, the service stores information about modules. It receives this from the assemblies of those modules. You can find the demo of such process in the demo project (see [AdvertisementAssemblyImpl](https://github.com/avito-tech/Marshroute/blob/c7c70e9657a8267ea8f597f5e0b83846ff391db0/Example/NavigationDemo/VIPER/Advertisement/Assembly/AdvertisementAssemblyImpl.swift))
+In general, the service stores information about modules. It receives that information from the assemblies of those modules. You can find the demo of such process in the demo project (see [AdvertisementAssemblyImpl](https://github.com/avito-tech/Marshroute/blob/c7c70e9657a8267ea8f597f5e0b83846ff391db0/Example/NavigationDemo/VIPER/Advertisement/Assembly/AdvertisementAssemblyImpl.swift))
 
 Here are main responsibilities of this module-tracking service:
 
 1. Store the information about modules: their names, router seeds, transition handlers and tab presentation styles. 
 1. Compute the tab for a newly registered module
-1. Compute which modules should to be dismissed for a concrete tab (e.g.: to make tab bar visible) and invoke methods from `TransitionsHandler` protocol to alter the navigation state of the application.
+1. Compute which modules should be dismissed for a concrete tab (e.g.: to make tab bar visible) and invoke methods from `TransitionsHandler` protocol to alter the navigation state of the application.
 1. Control module duplicates via computing distance between modules.
 1. Disable animations during `popToTabBarAtTab(_:)` or `dismissDeepLinkDrivenModule(_:)` calls (via implementing `TransitionsCoordinatorDelegate` protocol)
 
 
-In Avito we have much more complicated `DeepLink`s, which may interrupt current flow, start a new flow of several modules, wait for a completion of the whole flow to notify the server and return the navigation state to the state before interrupting. In such cases previous flows can become invalid (because they may display outdated information), so the `DeepLink` handler invokes completion closures to reload the data. Previous flow's state restoration is valuable only in cases where the tab is not changed during `DeepLink` handling, because modules of those tabs may become deallocated after popping to tab bar, for instance. The module-tracking service takes part in registering flows as well, but the explanation of this process is out of scope of this wiki page. All I can say, that it this feature was not a big deal to implement and the whole architecture did not suffer.
+In Avito we have much more complicated `DeepLink`s, which may:
+1. Interrupt current flow.
+1. Start a new flow of several modules.
+1. Wait for a completion of the whole flow to notify the server.
+1. Return the navigation state to the state before interrupting. 
+
+In such cases previous flows (chains of view controllers) can become invalid (because each controller may start displaying outdated information). To handle such situations, the `DeepLink` handler's implementation may notify some service about a possible server state modification, to force relevant view controllers to reload the data. 
+
+Previous flow's state restoration is valuable only in cases where the tab is not changed during `DeepLink` handling, because modules of those tabs may become deallocated after popping to tab bar, for instance. The module-tracking service takes part in registering flows as well, but the explanation of this process is out of scope of this wiki page. All I can say, that it this feature was not a big deal to implement and the whole architecture did not suffer.
